@@ -1,0 +1,1203 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local ContentProvider = game:GetService("ContentProvider")
+local Lighting = game:GetService("Lighting")
+
+local _vibranceCC = nil
+local function enableVibrance()
+	if not _vibranceCC then
+		_vibranceCC = Lighting:FindFirstChildOfClass("ColorCorrectionEffect")
+		if not _vibranceCC then
+			_vibranceCC = Instance.new("ColorCorrectionEffect", Lighting)
+		end
+	end
+	_vibranceCC.Saturation = 0.6
+end
+local function disableVibrance()
+	if _vibranceCC then
+		_vibranceCC.Saturation = 0
+	end
+end
+local LP = Players.LocalPlayer
+
+local State = {
+        normalSpeed = 60, carrySpeed = 30, laggerSpeed = 13, laggerCarrySpeed = 13,
+        speedType = "normal",
+        laggerActive = false,
+        laggerCarryActive = false,
+        autoBatToggled = false,
+        hittingCooldown = false, infJumpEnabled = false,
+        antiRagdollEnabled = false, fpsBoostEnabled = false, stretchRezEnabled = false,
+        countdownActive = false,
+        guiVisible = true,
+        isStealing = false, stealStartTime = nil, lastStealTick = 0,
+        medusaLastUsed = 0, medusaDebounce = false, medusaCounterEnabled = false,
+        dropBrainrotActive = false,
+        autoTpDownEnabled = false, autoTpDownY = 20,
+        autoLeftEnabled = false, autoRightEnabled = false,
+        autoLeftPhase = 1, autoRightPhase = 1,
+        _tpInProgress = false,
+        lastMoveDir = Vector3.new(0,0,0),
+        animEnabled = false, unwalkEnabled = false,
+        infJumpMode = "manual",
+        dropBrainrotToggled = false,
+        tpDownToggled = false,
+        -- Keybinds
+        keyAutoLeft = Enum.KeyCode.Unknown,
+        keyAutoRight = Enum.KeyCode.Unknown,
+        keyDropBR = Enum.KeyCode.Unknown,
+        keyTpDown = Enum.KeyCode.Unknown,
+        keyAutoBat = Enum.KeyCode.Unknown,
+}
+
+
+-- ========== AUTOâ€‘STEAL ==========
+local AutoSteal = {
+        Enabled = false,
+        Radius = 20,
+        Duration = 1.3,
+        IsStealing = false,
+        Data = {},
+        ProgressFill = nil,
+        ProgressText = nil,
+}
+
+local function isMyPlotByName(plotName)
+        local plots = workspace:FindFirstChild("Plots")
+        if not plots then return false end
+        local plot = plots:FindFirstChild(plotName)
+        if not plot then return false end
+        local sign = plot:FindFirstChild("PlotSign")
+        if sign then
+                local yb = sign:FindFirstChild("YourBase")
+                if yb and yb:IsA("BillboardGui") then return yb.Enabled == true end
+        end
+        return false
+end
+
+local function findNearestPrompt()
+        local char = LP.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not root then return nil end
+        local plots = workspace:FindFirstChild("Plots")
+        if not plots then return nil end
+        local bestPrompt, bestDist, bestName = nil, math.huge, nil
+        for _, plot in ipairs(plots:GetChildren()) do
+                if isMyPlotByName(plot.Name) then continue end
+                local podiums = plot:FindFirstChild("AnimalPodiums")
+                if not podiums then continue end
+                for _, pod in ipairs(podiums:GetChildren()) do
+                        pcall(function()
+                                local base = pod:FindFirstChild("Base")
+                                local spawn = base and base:FindFirstChild("Spawn")
+                                if spawn then
+                                        local dist = (spawn.Position - root.Position).Magnitude
+                                        if dist < bestDist and dist <= AutoSteal.Radius then
+                                                local att = spawn:FindFirstChild("PromptAttachment")
+                                                if att then
+                                                        for _, child in ipairs(att:GetChildren()) do
+                                                                if child:IsA("ProximityPrompt") then
+                                                                        bestPrompt, bestDist, bestName = child, dist, pod.Name
+                                                                        break
+                                                                end
+                                                        end
+                                                end
+                                        end
+                                end
+                        end)
+                end
+        end
+        return bestPrompt, bestDist, bestName
+end
+
+local function executeSteal(prompt, animalName)
+        if AutoSteal.IsStealing then return end
+        if not AutoSteal.Data[prompt] then
+                AutoSteal.Data[prompt] = {hold = {}, trigger = {}, ready = true}
+                pcall(function()
+                        if getconnections then
+                                for _, c in ipairs(getconnections(prompt.PromptButtonHoldBegan)) do
+                                        if c.Function then table.insert(AutoSteal.Data[prompt].hold, c.Function) end
+                                end
+                                for _, c in ipairs(getconnections(prompt.Triggered)) do
+                                        if c.Function then table.insert(AutoSteal.Data[prompt].trigger, c.Function) end
+                                end
+                        end
+                end)
+        end
+        local data = AutoSteal.Data[prompt]
+        if not data.ready then return end
+        data.ready = false
+        AutoSteal.IsStealing = true
+        local startTime = tick()
+
+        local conn
+        conn = RunService.Heartbeat:Connect(function()
+                if not AutoSteal.IsStealing then
+                        conn:Disconnect()
+                        return
+                end
+                local prog = math.clamp((tick() - startTime) / AutoSteal.Duration, 0, 1)
+                if AutoSteal.ProgressFill then
+                        AutoSteal.ProgressFill.Size = UDim2.new(prog, 0, 1, 0)
+                end
+                if AutoSteal.ProgressText then
+                        AutoSteal.ProgressText.Text = math.floor(prog * 100).."%"
+                end
+        end)
+
+        task.spawn(function()
+                for _, f in ipairs(data.hold) do task.spawn(f) end
+                task.wait(AutoSteal.Duration)
+                for _, f in ipairs(data.trigger) do task.spawn(f) end
+                AutoSteal.IsStealing = false
+                data.ready = true
+                task.wait(0.6)
+                if not AutoSteal.IsStealing and AutoSteal.ProgressFill then
+                        TweenService:Create(AutoSteal.ProgressFill, TweenInfo.new(0.4), {Size = UDim2.new(0,0,1,0)}):Play()
+                end
+                if AutoSteal.ProgressText then
+                        AutoSteal.ProgressText.Text = "0%"
+                end
+        end)
+end
+
+local autoStealConnection = nil
+local function startAutoSteal()
+        if autoStealConnection then return end
+        autoStealConnection = RunService.Heartbeat:Connect(function()
+                if AutoSteal.Enabled and not AutoSteal.IsStealing then
+                        if State.countdownActive then return end  -- ANTI-DETECT: Stop during countdown
+                        local p, _, name = findNearestPrompt()
+                        if p then executeSteal(p, name) end
+                end
+        end)
+end
+local function stopAutoSteal()
+        if autoStealConnection then
+                autoStealConnection:Disconnect()
+                autoStealConnection = nil
+        end
+        AutoSteal.IsStealing = false
+        for k, v in pairs(AutoSteal.Data) do
+                if v.ready ~= nil then v.ready = true end
+        end
+end
+-- ========== FIN AUTOâ€‘STEAL ==========
+
+local MOVE_KEYS = {
+        [Enum.KeyCode.W]=true,[Enum.KeyCode.A]=true,
+        [Enum.KeyCode.S]=true,[Enum.KeyCode.D]=true,
+        [Enum.KeyCode.Up]=true,[Enum.KeyCode.Left]=true,
+        [Enum.KeyCode.Down]=true,[Enum.KeyCode.Right]=true,
+}
+
+local DROP_ASCEND_DURATION = 0.2
+local DROP_ASCEND_SPEED = 150
+
+local POS = {
+        L1 = Vector3.new(-476.48,-6.28,92.73), L2 = Vector3.new(-483.12,-4.95,94.80),
+        R1 = Vector3.new(-476.16,-6.52,25.62), R2 = Vector3.new(-483.04,-5.09,23.14),
+}
+
+local Conns = {
+        autoSteal = nil, antiRag = nil,
+        autoLeft = nil, autoRight = nil,
+        anchor = {}, progress = nil,
+}
+
+local h, hrp, speedLbl
+local setAutoLeft, setAutoRight
+local setInstaGrab, setAutoBat, setInfJump, setAntiRag, setFps, setMedusaCounter, setAutoTpDown
+local setAnimToggle, setUnwalkToggle
+local setupMedusaCounter, stopMedusaCounter, startAntiRagdoll, stopAntiRagdoll
+local enableAntiLag, disableAntiLag
+local antiLagEnabled = false
+local removeAccessoriesEnabled = false
+local antiLagDescConn = nil
+local defLightBrightness, defLightClock, defLightAmbient, defLightExposure
+local nightModeEnabled = false
+local stretchRezConn = nil
+
+local modeValLbl, normalBox, carryBox, laggerBox, carryLaggerBox
+local setSpeedToggleUI, setLaggerToggleUI
+local progressRadLbl
+
+local setMenuDropBR, setMenuTpDown
+
+-- ================= AUTOâ€‘SAVE =================
+local saveDebounce = false
+local function autoSaveConfig()
+        if saveDebounce then return end
+        saveDebounce = true
+        task.delay(0.5, function()
+                local cfg = {
+                        normalSpeed=State.normalSpeed, carrySpeed=State.carrySpeed,
+                        laggerSpeed=State.laggerSpeed, laggerCarrySpeed=State.laggerCarrySpeed,
+                        speedType=State.speedType, laggerActive=State.laggerActive,
+                        laggerCarryActive=State.laggerCarryActive,
+                        autoBatToggled=State.autoBatToggled,
+                        autoLeftEnabled=State.autoLeftEnabled, autoRightEnabled=State.autoRightEnabled,
+                        autoStealEnabled=AutoSteal.Enabled, grabRadius=AutoSteal.Radius,
+                        infJump=State.infJumpEnabled, antiRagdoll=State.antiRagdollEnabled, fpsBoost=State.fpsBoostEnabled,
+                        medusaCounter=State.medusaCounterEnabled,
+                        animEnabled=State.animEnabled, unwalkEnabled=State.unwalkEnabled,
+                        mobileVisible=MobileButtons.Visible,
+                        mobileLocked=MobileButtons.Locked,
+                        autoTpDown=State.autoTpDownEnabled, autoTpDownY=State.autoTpDownY,
+                        infJumpMode=State.infJumpMode,
+                        -- Keybinds
+                        keyAutoLeft=State.keyAutoLeft.Name,
+                        keyAutoRight=State.keyAutoRight.Name,
+                        keyDropBR=State.keyDropBR.Name,
+                        keyTpDown=State.keyTpDown.Name,
+                        keyAutoBat=State.keyAutoBat.Name,
+                }
+                pcall(function() writefile("HanamiHubConfig.json", HttpService:JSONEncode(cfg)) end)
+                saveDebounce = false
+        end)
+end
+
+-- ================= INSTANT RESET =================
+
+local function doInstantReset()
+    local char = LP.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+
+    if hum then
+        hum.WalkSpeed = 16
+    end
+    if hrp then
+        hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+    end
+
+    local carpet = char and char:FindFirstChild("Flying Carpet")
+    if not carpet then
+        carpet = LP.Backpack:FindFirstChild("Flying Carpet")
+    end
+    if carpet then
+        carpet:Destroy()
+    end
+
+    local camera = workspace.CurrentCamera
+    camera.CameraType = Enum.CameraType.Scriptable
+    camera.CFrame = camera.CFrame
+
+    if char then
+        for _, part in ipairs(char:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = false
+            end
+        end
+    end
+
+    if hum then
+        hum.Health = 0
+    end
+    if hrp then
+        hrp.Velocity = Vector3.new(0, 0, 0)
+        hrp.CFrame = CFrame.new(0, 999999, 0)
+    end
+    if char then
+        char:BreakJoints()
+    end
+
+    LP.CharacterAdded:Once(function(newChar)
+        task.wait(0.1)
+        local newHumanoid = newChar:WaitForChild("Humanoid")
+        workspace.CurrentCamera.CameraSubject = newHumanoid
+        workspace.CurrentCamera.CameraType = Enum.CameraType.Custom
+    end)
+end
+
+-- ================= BOUTONS MOBILES =================
+local MobileButtons = {
+        Visible = true,
+        Locked = true,
+        Frame = nil,
+        Containers = {},
+        Buttons = {}
+}
+
+local function refreshUIToggles()
+        if setSpeedToggleUI then setSpeedToggleUI(State.speedType == "carry") end
+        if setLaggerToggleUI then setLaggerToggleUI(State.laggerActive) end
+        if State.laggerCarryActive then
+                modeValLbl.Text = "Lagger Carry"
+        elseif State.laggerActive then
+                modeValLbl.Text = "Lagger Normal"
+        else
+                modeValLbl.Text = (State.speedType == "normal") and "Normal" or "Carry"
+        end
+end
+
+local function deactivateAllSpeedModes()
+        if State.speedType == "carry" then
+                State.speedType = "normal"
+                if MobileButtons.Buttons.carrySpeed then
+                        MobileButtons.Buttons.carrySpeed(false)
+                end
+        end
+        if State.laggerActive then
+                State.laggerActive = false
+                AutoSteal.Enabled = false
+                if setInstaGrab then setInstaGrab(false) end
+                stopAutoSteal()
+                if MobileButtons.Buttons.lagger then
+                        MobileButtons.Buttons.lagger(false)
+                end
+        end
+        if State.laggerCarryActive then
+                State.laggerCarryActive = false
+                AutoSteal.Enabled = false
+                if setInstaGrab then setInstaGrab(false) end
+                stopAutoSteal()
+                if MobileButtons.Buttons.laggerCarry then
+                        MobileButtons.Buttons.laggerCarry(false)
+                end
+        end
+end
+
+local function toggleSpeedType()
+        if State.speedType == "carry" then
+                State.speedType = "normal"
+                refreshUIToggles()
+                autoSaveConfig()
+                if MobileButtons.Buttons.carrySpeed then
+                        MobileButtons.Buttons.carrySpeed(false)
+                end
+                return
+        end
+        deactivateAllSpeedModes()
+        State.speedType = "carry"
+        refreshUIToggles()
+        autoSaveConfig()
+        if MobileButtons.Buttons.carrySpeed then
+                MobileButtons.Buttons.carrySpeed(true)
+        end
+end
+
+local function toggleLagger()
+        if State.laggerActive then
+                State.laggerActive = false
+                AutoSteal.Enabled = false
+                if setInstaGrab then setInstaGrab(false) end
+                stopAutoSteal()
+                refreshUIToggles()
+                autoSaveConfig()
+                if MobileButtons.Buttons.lagger then
+                        MobileButtons.Buttons.lagger(false)
+                end
+                return
+        end
+        deactivateAllSpeedModes()
+        State.laggerActive = true
+        AutoSteal.Enabled = true
+        if setInstaGrab then setInstaGrab(true) end
+        startAutoSteal()
+        refreshUIToggles()
+        autoSaveConfig()
+        if MobileButtons.Buttons.lagger then
+                MobileButtons.Buttons.lagger(true)
+        end
+end
+
+local function toggleLaggerCarry()
+        if State.laggerCarryActive then
+                State.laggerCarryActive = false
+                AutoSteal.Enabled = false
+                if setInstaGrab then setInstaGrab(false) end
+                stopAutoSteal()
+                refreshUIToggles()
+                autoSaveConfig()
+                if MobileButtons.Buttons.laggerCarry then
+                        MobileButtons.Buttons.laggerCarry(false)
+                end
+                return
+        end
+        deactivateAllSpeedModes()
+        State.laggerCarryActive = true
+        AutoSteal.Enabled = true
+        if setInstaGrab then setInstaGrab(true) end
+        startAutoSteal()
+        refreshUIToggles()
+        autoSaveConfig()
+        if MobileButtons.Buttons.laggerCarry then
+                MobileButtons.Buttons.laggerCarry(true)
+        end
+end
+
+local function getCurrentSpeed()
+        if State.laggerCarryActive then
+                return State.laggerCarrySpeed
+        elseif State.laggerActive then
+                return State.laggerCarrySpeed
+        else
+                return State.speedType == "normal" and State.normalSpeed or State.carrySpeed
+        end
+end
+
+local function getAutoMoveSpeed()
+        if State.laggerCarryActive then
+                return State.normalSpeed
+        elseif State.laggerActive then
+                return State.laggerSpeed
+        else
+                return State.normalSpeed
+        end
+end
+
+local function tpToGround()
+        local char = LP.Character
+        if not char then return end
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if not root then return end
+        local rot = root.CFrame.Rotation
+        local raycastParams = RaycastParams.new()
+        raycastParams.FilterType = Enum.RaycastFilterType.Exclude
+        raycastParams.FilterDescendantsInstances = {char}
+        local rayResult = workspace:Raycast(root.Position, Vector3.new(0, -500, 0), raycastParams)
+        if rayResult then
+                root.CFrame = CFrame.new(rayResult.Position + Vector3.new(0, 3, 0)) * rot
+        else
+                root.CFrame = CFrame.new(root.Position + Vector3.new(0, -20, 0)) * rot
+        end
+end
+
+local function runDropBrainrot()
+        if State.dropBrainrotActive then return end
+        local char=LP.Character; if not char then return end
+        local root=char:FindFirstChild("HumanoidRootPart"); if not root then return end
+        State.dropBrainrotActive=true; local t0=tick(); local dc
+        dc=RunService.Heartbeat:Connect(function()
+                local r=char and char:FindFirstChild("HumanoidRootPart")
+                if not r then dc:Disconnect(); State.dropBrainrotActive=false; return end
+                if tick()-t0>=DROP_ASCEND_DURATION then
+                        dc:Disconnect()
+                        local rp=RaycastParams.new(); rp.FilterDescendantsInstances={char}; rp.FilterType=Enum.RaycastFilterType.Exclude
+                        local rr=workspace:Raycast(r.Position,Vector3.new(0,-2000,0),rp)
+                        if rr then
+                                local hum2=char:FindFirstChildOfClass("Humanoid")
+                                local off=(hum2 and hum2.HipHeight or 2)+(r.Size.Y/2)
+                                r.CFrame=CFrame.new(r.Position.X,rr.Position.Y+off,r.Position.Z); r.AssemblyLinearVelocity=Vector3.new(0,0,0)
+                        end
+                        State.dropBrainrotActive=false; return
+                end
+                r.AssemblyLinearVelocity=Vector3.new(r.AssemblyLinearVelocity.X,DROP_ASCEND_SPEED,r.AssemblyLinearVelocity.Z)
+        end)
+end
+
+-- ================= PANNEAU MOBILE =================
+local function createMobilePanel()
+	-- ============================================================
+	-- CANDY HUB MOBILE BUTTONS (visual shell + Hanami logic wiring)
+	-- ============================================================
+	local CoreGui = game:GetService("CoreGui")
+
+	local ScreenGui_1 = Instance.new("ScreenGui")
+	ScreenGui_1.Name = "CandyHubMobileButtons"
+	ScreenGui_1.DisplayOrder = 8
+	ScreenGui_1.IgnoreGuiInset = true
+	ScreenGui_1.ResetOnSpawn = false
+	ScreenGui_1.Parent = CoreGui
+
+	local Frame_1 = Instance.new("Frame")
+	Frame_1.Name = "ButtonContainer"
+	Frame_1.AnchorPoint = Vector2.new(1, 0)
+	Frame_1.BackgroundTransparency = 1
+	Frame_1.Position = UDim2.new(1, -20, 0.11999999731779099, 0)
+	Frame_1.Size = UDim2.new(0, 144, 0, 200)
+	Frame_1.Parent = ScreenGui_1
+
+	local Scale_1 = Instance.new("UIScale")
+	Scale_1.Name = "UIScale"
+	Scale_1.Scale = 1.149999976158142
+	Scale_1.Parent = Frame_1
+
+	-- EditBanner (shown in lock/edit mode)
+	local Frame_2 = Instance.new("Frame")
+	Frame_2.Name = "EditBanner"
+	Frame_2.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+	Frame_2.BorderSizePixel = 0
+	Frame_2.Position = UDim2.new(0, 0, 0, -32)
+	Frame_2.Size = UDim2.new(1, 0, 0, 26)
+	Frame_2.Visible = false
+	Frame_2.ZIndex = 10
+	Frame_2.Parent = Frame_1
+	do
+		local c = Instance.new("UICorner"); c.CornerRadius = UDim.new(1,0); c.Parent = Frame_2
+		local Gradient_1 = Instance.new("UIGradient")
+		Gradient_1.Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(255, 92, 181)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(0, 180, 255))
+		})
+		Gradient_1.Rotation = 154
+		Gradient_1.Parent = Frame_2
+		local sk = Instance.new("UIStroke"); sk.Color = Color3.fromRGB(255,255,255); sk.Transparency = 0.4; sk.Parent = Frame_2
+		local tl = Instance.new("TextLabel"); tl.BackgroundTransparency=1; tl.Size=UDim2.new(1,0,1,0)
+		tl.ZIndex=11; tl.Font=Enum.Font.GothamBlack; tl.Text="EDIT MODE"
+		tl.TextColor3=Color3.fromRGB(15,5,25); tl.TextSize=12; tl.Parent=Frame_2
+		-- Spin the gradient
+		RunService.RenderStepped:Connect(function()
+			Gradient_1.Rotation = (Gradient_1.Rotation + 0.8) % 360
+		end)
+	end
+
+	-- Helper: build a single Candy-styled button frame
+	local function makeCandyBtn(name, labelText, posX, posY, sizeX, sizeY)
+		local frame = Instance.new("Frame")
+		frame.Name = name
+		frame.BackgroundColor3 = Color3.fromRGB(9, 9, 12)
+		frame.BorderSizePixel = 0
+		frame.Position = UDim2.new(0, posX, 0, posY)
+		frame.Size = UDim2.new(0, sizeX, 0, sizeY)
+		frame.Parent = Frame_1
+
+		local corner = Instance.new("UICorner"); corner.CornerRadius = UDim.new(0,9); corner.Parent = frame
+
+		local gradLayer = Instance.new("Frame"); gradLayer.Name="GradLayer"
+		gradLayer.BackgroundColor3=Color3.fromRGB(255,255,255); gradLayer.BackgroundTransparency=1
+		gradLayer.BorderSizePixel=0; gradLayer.Size=UDim2.new(1,0,1,0); gradLayer.Parent=frame
+		local gc=Instance.new("UICorner"); gc.CornerRadius=UDim.new(0,9); gc.Parent=gradLayer
+		local gl=Instance.new("UIGradient")
+		gl.Color=ColorSequence.new({ColorSequenceKeypoint.new(0,Color3.fromRGB(255,92,181)),ColorSequenceKeypoint.new(1,Color3.fromRGB(0,180,255))})
+		gl.Parent=gradLayer
+
+		local stroke=Instance.new("UIStroke"); stroke.Color=Color3.fromRGB(24,28,36); stroke.Transparency=0.34; stroke.Parent=frame
+		local sg=Instance.new("UIGradient")
+		sg.Color=ColorSequence.new({ColorSequenceKeypoint.new(0,Color3.fromRGB(255,92,181)),ColorSequenceKeypoint.new(1,Color3.fromRGB(0,180,255))})
+		sg.Parent=stroke
+
+		local flash=Instance.new("Frame"); flash.Name="FlashLayer"; flash.BackgroundColor3=Color3.fromRGB(255,255,255)
+		flash.BackgroundTransparency=1; flash.BorderSizePixel=0; flash.Size=UDim2.new(1,0,1,0); flash.ZIndex=2; flash.Parent=frame
+		local fc=Instance.new("UICorner"); fc.CornerRadius=UDim.new(0,9); fc.Parent=flash
+
+		local lbl=Instance.new("TextLabel"); lbl.Name="TextLabel"; lbl.BackgroundTransparency=1
+		lbl.Position=UDim2.new(0,2,0,2); lbl.Size=UDim2.new(1,-4,1,-4); lbl.ZIndex=3
+		lbl.Font=Enum.Font.GothamBlack; lbl.Text=labelText; lbl.TextColor3=Color3.fromRGB(255,182,213)
+		lbl.TextSize=9; lbl.TextWrapped=true; lbl.Parent=frame
+
+		local btn=Instance.new("TextButton"); btn.Name="TextButton"; btn.BackgroundTransparency=1
+		btn.Size=UDim2.new(1,0,1,0); btn.ZIndex=4; btn.Text=""; btn.Parent=frame
+
+		frame.Visible = MobileButtons.Visible
+		table.insert(MobileButtons.Containers, frame)
+		return frame, btn, lbl
+	end
+
+	-- Build all 9 buttons (Candy Hub layout)
+	local fAutoLeft,    bAutoLeft,    lAutoLeft    = makeCandyBtn("AutoLeft",    "AUTO LEFT",     0,   0, 64, 42)
+	local fAutoRight,   bAutoRight,   lAutoRight   = makeCandyBtn("AutoRight",   "AUTO RIGHT",   72,   0, 64, 42)
+	local fAutoBat,     bAutoBat,     lAutoBat     = makeCandyBtn("AutoBat",     "AIMBOT",        0,  50, 64, 42)
+	local fCarrySpd,    bCarrySpd,    lCarrySpd    = makeCandyBtn("CarrySpeed",  "CARRY",        72,  50, 64, 42)
+	local fDropBR,      bDropBR,      lDropBR      = makeCandyBtn("DropBrainrot","DROP BR",       0, 100, 64, 42)
+	local fTpDown,      bTpDown,      lTpDown      = makeCandyBtn("TPDown",      "TP DOWN",      72, 100, 64, 42)
+	local fLaggerCarry, bLaggerCarry, lLaggerCarry = makeCandyBtn("LaggerCarry", "LAGGER CARRY",  0, 150, 64, 42)
+	local fLagger,      bLagger,      lLagger      = makeCandyBtn("LaggerSpeed", "LAGGER",       72, 150, 64, 42)
+	local fInstReset,   bInstReset,   lInstReset   = makeCandyBtn("InstantReset","INSTANT RESET", 0, 200,136, 42)
+
+	-- Drag the whole container
+	do
+		local dragging, dragStart, startPos
+		Frame_1.InputBegan:Connect(function(input)
+			if MobileButtons.Locked then return end
+			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				dragging = true; dragStart = input.Position; startPos = Frame_1.Position
+				input.Changed:Connect(function()
+					if input.UserInputState == Enum.UserInputState.End then dragging = false end
+				end)
+			end
+		end)
+		UIS.InputChanged:Connect(function(input)
+			if not dragging then return end
+			if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+				local delta = input.Position - dragStart
+				Frame_1.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset+delta.X, startPos.Y.Scale, startPos.Y.Offset+delta.Y)
+			end
+		end)
+	end
+
+	-- Candy Hub toggle/clash visual system
+	local activeLightGrey = Color3.fromRGB(255, 182, 213)
+	local activeDarkGrey  = Color3.fromRGB(180, 50, 110)
+	local inactiveColor   = Color3.fromRGB(9, 9, 12)
+	local activeTextClr   = Color3.fromRGB(10, 10, 10)
+	local inactiveTextClr = Color3.fromRGB(255, 182, 213)
+	local tweenInfo       = TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	local clashLoops      = {}
+
+	local function startClash(frame, label, speed)
+		local s = speed or 0.45
+		local tw = TweenInfo.new(s, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut)
+		local running = true
+		label.TextColor3 = activeTextClr
+		local function cycle()
+			if not running then return end
+			TweenService:Create(frame, tw, {BackgroundColor3 = activeLightGrey}):Play()
+			task.wait(s)
+			if not running then return end
+			TweenService:Create(frame, tw, {BackgroundColor3 = activeDarkGrey}):Play()
+			task.wait(s)
+			if running then cycle() end
+		end
+		task.spawn(cycle)
+		return function() running = false end
+	end
+
+	local function setActiveVisual(key, frame, label, state)
+		if clashLoops[key] then clashLoops[key](); clashLoops[key] = nil end
+		if state then
+			clashLoops[key] = startClash(frame, label, nil)
+		else
+			TweenService:Create(frame, tweenInfo, {BackgroundColor3 = inactiveColor}):Play()
+			label.TextColor3 = inactiveTextClr
+		end
+	end
+
+	local function fireTimed(key, frame, label, duration)
+		if clashLoops[key] then clashLoops[key](); clashLoops[key] = nil end
+		clashLoops[key] = startClash(frame, label, 0.18)
+		task.spawn(function()
+			task.wait(duration)
+			if clashLoops[key] then clashLoops[key](); clashLoops[key] = nil end
+			TweenService:Create(frame, tweenInfo, {BackgroundColor3 = inactiveColor}):Play()
+			label.TextColor3 = inactiveTextClr
+		end)
+	end
+
+	-- Click-scale physics
+	local function setupPhysics(btn)
+		local origSize = btn.Size
+		local clickSize = UDim2.new(origSize.X.Scale*0.95, origSize.X.Offset*0.95, origSize.Y.Scale*0.95, origSize.Y.Offset*0.95)
+		local info = TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+		btn.MouseButton1Down:Connect(function() TweenService:Create(btn, info, {Size=clickSize}):Play() end)
+		btn.MouseButton1Up:Connect(function()   TweenService:Create(btn, info, {Size=origSize}):Play()  end)
+	end
+	for _, b in ipairs({bAutoLeft,bAutoRight,bAutoBat,bCarrySpd,bDropBR,bTpDown,bLaggerCarry,bLagger,bInstReset}) do
+		setupPhysics(b)
+	end
+
+	-- Wire buttons to Hanami logic
+	bAutoLeft.MouseButton1Click:Connect(function()
+		State.autoLeftEnabled = not State.autoLeftEnabled
+		if setAutoLeft then setAutoLeft(State.autoLeftEnabled) end
+		if State.autoLeftEnabled then startAutoLeft() else stopAutoLeft() end
+		setActiveVisual("autoLeft", fAutoLeft, lAutoLeft, State.autoLeftEnabled)
+		autoSaveConfig()
+	end)
+
+	bAutoRight.MouseButton1Click:Connect(function()
+		State.autoRightEnabled = not State.autoRightEnabled
+		if setAutoRight then setAutoRight(State.autoRightEnabled) end
+		if State.autoRightEnabled then startAutoRight() else stopAutoRight() end
+		setActiveVisual("autoRight", fAutoRight, lAutoRight, State.autoRightEnabled)
+		autoSaveConfig()
+	end)
+
+	bAutoBat.MouseButton1Click:Connect(function()
+		State.autoBatToggled = not State.autoBatToggled
+		setAutoBat(State.autoBatToggled)
+		setActiveVisual("autoBat", fAutoBat, lAutoBat, State.autoBatToggled)
+		autoSaveConfig()
+	end)
+
+	bCarrySpd.MouseButton1Click:Connect(function()
+		toggleSpeedType()
+		setActiveVisual("carrySpd", fCarrySpd, lCarrySpd, State.speedType == "carry")
+	end)
+
+	bDropBR.MouseButton1Click:Connect(function()
+		runDropBrainrot()
+		if setMenuDropBR then setMenuDropBR(true) end
+		fireTimed("dropBR", fDropBR, lDropBR, 0.5)
+		task.delay(0.5, function() if setMenuDropBR then setMenuDropBR(false) end end)
+	end)
+
+	bTpDown.MouseButton1Click:Connect(function()
+		tpToGround()
+		if setMenuTpDown then setMenuTpDown(true) end
+		fireTimed("tpDown", fTpDown, lTpDown, 0.5)
+		task.delay(0.5, function() if setMenuTpDown then setMenuTpDown(false) end end)
+	end)
+
+	bLaggerCarry.MouseButton1Click:Connect(function()
+		toggleLaggerCarry()
+		setActiveVisual("laggerCarry", fLaggerCarry, lLaggerCarry, State.laggerCarryActive)
+		setActiveVisual("lagger",      fLagger,      lLagger,      State.laggerActive)
+	end)
+
+	bLagger.MouseButton1Click:Connect(function()
+		toggleLagger()
+		setActiveVisual("lagger",      fLagger,      lLagger,      State.laggerActive)
+		setActiveVisual("laggerCarry", fLaggerCarry, lLaggerCarry, State.laggerCarryActive)
+	end)
+
+	bInstReset.MouseButton1Click:Connect(function()
+		doInstantReset()
+		fireTimed("instReset", fInstReset, lInstReset, 0.5)
+	end)
+
+	-- MobileButtons.Buttons API (used by menu toggles)
+	MobileButtons.Buttons = {
+		autoLeft    = function(state) setActiveVisual("autoLeft",    fAutoLeft,    lAutoLeft,    state) end,
+		autoRight   = function(state) setActiveVisual("autoRight",   fAutoRight,   lAutoRight,   state) end,
+		autoBat     = function(state) setActiveVisual("autoBat",     fAutoBat,     lAutoBat,     state) end,
+		carrySpeed  = function(state) setActiveVisual("carrySpd",    fCarrySpd,    lCarrySpd,    state) end,
+		lagger      = function(state) setActiveVisual("lagger",      fLagger,      lLagger,      state) end,
+		laggerCarry = function(state) setActiveVisual("laggerCarry", fLaggerCarry, lLaggerCarry, state) end,
+		dropBR      = function(state)
+			if state then fireTimed("dropBR", fDropBR, lDropBR, 0.5)
+			else setActiveVisual("dropBR", fDropBR, lDropBR, false) end
+		end,
+		tpDown      = function(state)
+			if state then fireTimed("tpDown", fTpDown, lTpDown, 0.5)
+			else setActiveVisual("tpDown", fTpDown, lTpDown, false) end
+		end,
+	}
+
+	-- Sync visuals to current State on load
+	task.spawn(function()
+		task.wait(0.1)
+		MobileButtons.Buttons.autoLeft(State.autoLeftEnabled)
+		MobileButtons.Buttons.autoRight(State.autoRightEnabled)
+		MobileButtons.Buttons.autoBat(State.autoBatToggled)
+		MobileButtons.Buttons.carrySpeed(State.speedType == "carry")
+		MobileButtons.Buttons.lagger(State.laggerActive)
+		MobileButtons.Buttons.laggerCarry(State.laggerCarryActive)
+	end)
+
+	return ScreenGui_1
+end
+-- ================= INTERFACE GRAPHIQUE =================
+local C_BG      = Color3.fromRGB(0,0,0)
+local C_PANEL   = Color3.fromRGB(10,0,8)
+local C_ROW     = Color3.fromRGB(60,10,40)
+local C_ROW_HOV = Color3.fromRGB(80,15,55)
+local C_BORDER  = Color3.fromRGB(180,60,120)
+local C_BORDER2 = Color3.fromRGB(220,80,150)
+local C_HEADER  = Color3.fromRGB(5,0,4)
+local C_ACCENT  = Color3.fromRGB(255,182,215)
+local C_ACCENT2 = Color3.fromRGB(255,140,190)
+local C_DIM     = Color3.fromRGB(200,100,160)
+local C_WHITE   = Color3.fromRGB(255,200,230)
+local C_ON_BG   = Color3.fromRGB(120,30,80)
+local C_OFF_BG  = Color3.fromRGB(40,5,25)
+local C_KEY_BG  = Color3.fromRGB(0,0,0)
+
+local Anims = {
+        idle1    = "rbxassetid://133806214992291",
+        idle2    = "rbxassetid://94970088341563",
+        walk     = "rbxassetid://707897309",
+        run      = "rbxassetid://707861613",
+        jump     = "rbxassetid://116936326516985",
+        fall     = "rbxassetid://116936326516985",
+        climb    = "rbxassetid://116936326516985",
+        swim     = "rbxassetid://116936326516985",
+        swimidle = "rbxassetid://116936326516985",
+}
+task.spawn(function()
+        pcall(function()
+                ContentProvider:PreloadAsync({
+                        Anims.idle1, Anims.idle2, Anims.walk, Anims.run,
+                        Anims.jump, Anims.fall, Anims.climb, Anims.swim, Anims.swimidle,
+                })
+        end)
+end)
+
+local animHeartbeatConn = nil
+local savedAnimate = nil
+local originalAnims = nil
+
+local function isPackAnim(id)
+        if not id then return false end
+        for _, v in pairs(Anims) do if v == id then return true end end
+        return false
+end
+
+local function saveOriginalAnims(char)
+        local animate = char:FindFirstChild("Animate")
+        if not animate then return end
+        local function g(obj) return obj and obj.AnimationId or nil end
+        local ids = {
+                idle1    = g(animate.idle     and animate.idle.Animation1),
+                idle2    = g(animate.idle     and animate.idle.Animation2),
+                walk     = g(animate.walk     and animate.walk.WalkAnim),
+                run      = g(animate.run      and animate.run.RunAnim),
+                jump     = g(animate.jump     and animate.jump.JumpAnim),
+                fall     = g(animate.fall     and animate.fall.FallAnim),
+                climb    = g(animate.climb    and animate.climb.ClimbAnim),
+                swim     = g(animate.swim     and animate.swim.Swim),
+                swimidle = g(animate.swimidle and animate.swimidle.SwimIdle),
+        }
+        if not isPackAnim(ids.walk) then originalAnims = ids end
+end
+
+local function applyAnimPack(char)
+        local animate = char:FindFirstChild("Animate")
+        if not animate then return end
+        local function s(obj, id) if obj then obj.AnimationId = id end end
+        s(animate.idle     and animate.idle.Animation1,     Anims.idle1)
+        s(animate.idle     and animate.idle.Animation2,     Anims.idle2)
+        s(animate.walk     and animate.walk.WalkAnim,       Anims.walk)
+        s(animate.run      and animate.run.RunAnim,         Anims.run)
+        s(animate.jump     and animate.jump.JumpAnim,       Anims.jump)
+        s(animate.fall     and animate.fall.FallAnim,       Anims.fall)
+        s(animate.climb    and animate.climb.ClimbAnim,     Anims.climb)
+        s(animate.swim     and animate.swim.Swim,           Anims.swim)
+        s(animate.swimidle and animate.swimidle.SwimIdle,   Anims.swimidle)
+end
+
+local function restoreOriginalAnims(char)
+        if not originalAnims then return end
+        local animate = char:FindFirstChild("Animate")
+        if not animate then return end
+        local function s(obj, id) if obj and id then obj.AnimationId = id end end
+        s(animate.idle     and animate.idle.Animation1,     originalAnims.idle1)
+        s(animate.idle     and animate.idle.Animation2,     originalAnims.idle2)
+        s(animate.walk     and animate.walk.WalkAnim,       originalAnims.walk)
+        s(animate.run      and animate.run.RunAnim,         originalAnims.run)
+        s(animate.jump     and animate.jump.JumpAnim,       originalAnims.jump)
+        s(animate.fall     and animate.fall.FallAnim,       originalAnims.fall)
+        s(animate.climb    and animate.climb.ClimbAnim,     originalAnims.climb)
+        s(animate.swim     and animate.swim.Swim,           originalAnims.swim)
+        s(animate.swimidle and animate.swimidle.SwimIdle,   originalAnims.swimidle)
+        local hum2 = char:FindFirstChildOfClass("Humanoid")
+        if hum2 then
+                for _, track in ipairs(hum2:GetPlayingAnimationTracks()) do track:Stop(0) end
+                hum2:ChangeState(Enum.HumanoidStateType.Running)
+        end
+end
+
+local function startAnimToggle()
+        if animHeartbeatConn then animHeartbeatConn:Disconnect(); animHeartbeatConn = nil end
+        local char = LP.Character
+        if char then
+                saveOriginalAnims(char)
+                applyAnimPack(char)
+                local hum2 = char:FindFirstChildOfClass("Humanoid")
+                if hum2 then
+                        for _, track in ipairs(hum2:GetPlayingAnimationTracks()) do track:Stop(0) end
+                        hum2:ChangeState(Enum.HumanoidStateType.Running)
+                end
+        end
+        animHeartbeatConn = RunService.Heartbeat:Connect(function()
+                if not State.animEnabled then return end
+                local c = LP.Character
+                if c then applyAnimPack(c) end
+        end)
+end
+
+local function stopAnimToggle()
+        if animHeartbeatConn then animHeartbeatConn:Disconnect(); animHeartbeatConn = nil end
+        local char = LP.Character
+        if char then restoreOriginalAnims(char) end
+end
+
+local function startUnwalk()
+        if State.unwalkEnabled then return end
+        State.unwalkEnabled = true
+        local c = LP.Character
+        if not c then return end
+        local hum = c:FindFirstChildOfClass("Humanoid")
+        if hum then for _, t in ipairs(hum:GetPlayingAnimationTracks()) do t:Stop() end end
+        local anim = c:FindFirstChild("Animate")
+        if anim then savedAnimate = anim:Clone(); anim:Destroy() end
+end
+
+local function stopUnwalk()
+        if not State.unwalkEnabled then return end
+        State.unwalkEnabled = false
+        local c = LP.Character
+        if c and savedAnimate then
+                savedAnimate.Parent = c; savedAnimate.Disabled = false; savedAnimate = nil
+        end
+        task.spawn(function()
+                task.wait(0.15)
+                local char = LP.Character
+                if not char then return end
+                if State.animEnabled then saveOriginalAnims(char); applyAnimPack(char)
+                else restoreOriginalAnims(char) end
+        end)
+end
+
+for _, name in pairs({"JispiHubGUI","HanamiHubGUI"}) do
+        local old = game:GetService("CoreGui"):FindFirstChild(name)
+        if old then old:Destroy() end
+        local old2 = LP:FindFirstChild("PlayerGui") and LP.PlayerGui:FindFirstChild(name)
+        if old2 then old2:Destroy() end
+end
+
+local closeBtnRef = nil
+local miniButtonRef = nil
+local miniBtn = nil
+
+local function makeMainDraggable(frame)
+        local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
+        local startCloseBtnPos
+        
+        frame.InputBegan:Connect(function(inp)
+                if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+                        dragging = true
+                        dragStart = inp.Position
+                        startPos = frame.Position
+                        if closeBtnRef then startCloseBtnPos = closeBtnRef.Position end
+                        inp.Changed:Connect(function()
+                                if inp.UserInputState == Enum.UserInputState.End or inp.UserInputState == Enum.UserInputState.Cancelled then
+                                        dragging = false
+                                end
+                        end)
+                end
+        end)
+        
+        frame.InputChanged:Connect(function(inp)
+                if inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch then
+                        dragInput = inp
+                end
+        end)
+        
+        UIS.InputChanged:Connect(function(inp)
+                if inp == dragInput and dragging then
+                        local dx = inp.Position.X - dragStart.X
+                        local dy = inp.Position.Y - dragStart.Y
+                        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + dx, startPos.Y.Scale, startPos.Y.Offset + dy)
+                        if closeBtnRef and startCloseBtnPos then
+                                closeBtnRef.Position = UDim2.new(startCloseBtnPos.X.Scale, startCloseBtnPos.X.Offset + dx, startCloseBtnPos.Y.Scale, startCloseBtnPos.Y.Offset + dy)
+                        end
+                end
+        end)
+end
+
+local function makeMiniDraggable(frame)
+        local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
+        
+        frame.InputBegan:Connect(function(inp)
+                if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+                        dragging = true
+                        dragStart = inp.Position
+                        startPos = frame.Position
+                        inp.Changed:Connect(function()
+                                if inp.UserInputState == Enum.UserInputState.End or inp.UserInputState == Enum.UserInputState.Cancelled then
+                                        dragging = false
+                                end
+                        end)
+                end
+        end)
+        
+        frame.InputChanged:Connect(function(inp)
+                if inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch then
+                        dragInput = inp
+                end
+        end)
+        
+        UIS.InputChanged:Connect(function(inp)
+                if inp == dragInput and dragging then
+                        local dx = inp.Position.X - dragStart.X
+                        local dy = inp.Position.Y - dragStart.Y
+                        frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + dx, startPos.Y.Scale, startPos.Y.Offset + dy)
+                end
+        end)
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name="HanamiHubGUI"; gui.ResetOnSpawn=false; gui.DisplayOrder=10
+gui.IgnoreGuiInset=true; gui.Parent=LP:WaitForChild("PlayerGui")
+
+-- ========================================================================
+-- AUTO STEAL INDICATOR - Square / slightly rounded corners, like the image
+-- Left: %, Right: Steal Radius, white fill bar
+-- ========================================================================
+local stealProgressBar = Instance.new("Frame", gui)
+stealProgressBar.Size = UDim2.new(0, 280, 0, 52)
+stealProgressBar.Position = UDim2.new(0.5, -140, 1, -80)
+stealProgressBar.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+stealProgressBar.BackgroundTransparency = 0
+stealProgressBar.BorderSizePixel = 0
+stealProgressBar.ZIndex = 100
+-- Slightly rounded corners only on left side (square look, small corner radius)
+local spCorner = Instance.new("UICorner", stealProgressBar)
+spCorner.CornerRadius = UDim.new(0, 16)
+
+-- Left: big % label
+local pctLbl = Instance.new("TextLabel", stealProgressBar)
+pctLbl.Size = UDim2.new(0.42, 0, 0, 28)
+pctLbl.Position = UDim2.new(0, 14, 0, 7)
+pctLbl.BackgroundTransparency = 1
+pctLbl.Text = "0%"
+pctLbl.TextColor3 = Color3.fromRGB(255,150,200)
+pctLbl.Font = Enum.Font.GothamBlack
+pctLbl.TextSize = 24
+pctLbl.TextXAlignment = Enum.TextXAlignment.Left
+pctLbl.ZIndex = 101
+
+-- Right: "Steal Radius" label
+progressRadLbl = Instance.new("TextLabel", stealProgressBar)
+progressRadLbl.Size = UDim2.new(0.58, -14, 0, 28)
+progressRadLbl.Position = UDim2.new(0.42, 0, 0, 7)
+progressRadLbl.BackgroundTransparency = 1
+progressRadLbl.Text = "Steal Radius: "..AutoSteal.Radius
+progressRadLbl.TextColor3 = Color3.fromRGB(255,150,200)
+progressRadLbl.Font = Enum.Font.GothamBlack
+progressRadLbl.TextSize = 18
+progressRadLbl.TextXAlignment = Enum.TextXAlignment.Right
+progressRadLbl.ZIndex = 101
+
+-- Track (dark pill behind bar)
+local barTrack = Instance.new("Frame", stealProgressBar)
+barTrack.Size = UDim2.new(1, -28, 0, 11)
+barTrack.Position = UDim2.new(0, 14, 0, 33)
+barTrack.BackgroundColor3 = Color3.fromRGB(28, 28, 28)
+barTrack.BorderSizePixel = 0
+barTrack.ZIndex = 101
+Instance.new("UICorner", barTrack).CornerRadius = UDim.new(1, 0)
+
+-- Fill: WHITE like the image
+local barFill = Instance.new("Frame", barTrack)
+barFill.Size = UDim2.new(0, 0, 1, 0)
+barFill.BackgroundColor3 = Color3.fromRGB(255,100,180)
+barFill.BorderSizePixel = 0
+barFill.ZIndex = 102
+Instance.new("UICorner", barFill).CornerRadius = UDim.new(1, 0)
+
+AutoSteal.ProgressFill = barFill
+AutoSteal.ProgressText = pctLbl
+
+local function makeStealBarDraggable(frame)
+    local dragging = false
+    local dragInput = nil
+    local dragStart = nil
+    local startPos = nil
+    local activeDragConn = nil
+
+    local function stopDrag()
+        dragging = false
+        dragInput = nil
+        dragStart = nil
+        startPos = nil
+        if activeDragConn then
+            activeDragConn:Disconnect()
+            activeDragConn = nil
+        end
+    end
+
+    local function startDragWatch()
+        if activeDragConn then activeDragConn:Disconnect() end
+        activeDragConn = RunService.Heartbeat:Connect(function()
+            if dragging and MobileButtons.Locked then
+                stopDrag()
+            end
+        end)
+    end
+
+    frame.InputBegan:Connect(function(input)
+        if MobileButtons.Locked then return end
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+            startDragWatch()
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancelled then
+                    stopDrag()
+                end
+            end)
+        end
+    end)
+
+    frame.InputChanged:Connect(function(input)
+        if not dragging then return end
+        if MobileButtons.Locked then
+            stopDrag()
+            return
+        end
+        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+
+    UIS.InputChanged:Connect(function(input)
+        if input == dragInput and dragging then
+            if MobileButtons.Locked then
+                stopDrag()
+                return
+            end
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+end
+
+makeStealBarDraggable(stealProgressBar)
+
+local function saveStealBarPosition()
+    local pos = stealProgressBar.Position
+    local str = string.format("%.3f,%.1f,%.3f,%.1f", pos.X.Scale, pos.X.Offset, pos.Y.Scale, pos.Y.Offset)
+    pcall(function() writefile("HanamiStealBarPos.txt", str) end)
+end
+
+local function loadStealBarPosition()
+    local savedPos = nil
+    pcall(function() savedPos = readfile("HanamiStealBarPos.txt") end)
+    if savedPos and savedPos ~= "" then
+        local parts = {}
+        for part in string.gmatch(savedPos, "[^,]+") do table.insert(parts, part) end
+        if #parts >= 4 then
+            stealProgressBar.Position = UDim2.new(tonumber(parts[1]), tonumber(parts[2]), tonumber(parts[3]), tonumber(parts[4]))
+        end
+    end
+end
+
+local lastStealBarSave = 0
+stealProgressBar:GetPropertyChangedSignal("Position"):Connect(function()
+    if tick() - lastStealBarSave > 0.5 then
+        lastStealBarSave = tick()
+        saveStealBarPosition()
+    end
+end)
+-- ========================================================================
+
+local main = Instance.new("Frame",gui)
+main.Name="Main"; main.Size=UDim2.new(0,260,0,450)
+main.Position=UDim2.new(0,20,0,20)
+main.BackgroundColor3=C_BG; main.BorderSizePixel=0; main.Active=true; main.ClipsDescendants=true
+Instance.new("UICorner",main).CornerRadius = UDim.new(0, 14)
+local mainStroke = Instance.new("UIStroke",main); mainStroke.Color=Color3.fromRGB(255,100,180); mainStroke.Thickness=2
+
+
+local function saveMainPosition()
+        local pos = main.Position
+        local str = string.format("%.3f,%.1f,%.3f,%.1f", pos.X.Scale, pos.X.Offset, pos.Y.Scale, pos.Y.Offset)
+        pcall(function() writefile("HanamiHubGUIPos.txt", str) end)
+end
+
+local function saveMiniPosition()
+        if miniBtn then
+                local pos = miniBtn.Position
+                local str = string.format("%.3f,%.1f,%.3f,%.1f", pos.X.Scale, pos.X.Offset, pos.Y.Scale, pos.Y.Offset)
+                pcall(function() writefile("HanamiMiniPos.txt", str) end)
+        end
+end
+
+local function loadMainPosition()
+        local savedPos = nil
+        pcall(function() savedPos = readfile("HanamiHubGUIPos.txt") end)
+        if savedPos and savedPos ~= "" then
+                local parts = {}
+                for part in string.gmatch(savedPos, "[^,]+") do table.insert(parts, part) end
+                if #parts >= 4 then
+                        main.Position = UDim2.new(tonumber(parts[1]), tonumber(parts[2]), tonumber(parts[3]), tonumber(parts[4]))
+                end
+        end
+end
+
+local function loadMiniPosition()
+        local savedPos = nil
+        pcall(function() savedPos = readfile("HanamiMiniPos.txt") end)
+        if savedPos and savedPos ~= "" and miniBtn then
+                local parts = {}
+                for part in string.gmatch(savedPos, "[^,]+") do table.insert(parts, part) end
+                if #parts >= 4 then
+                        miniBtn.Position = UDim2.new(tonumber(parts[1]), tonumber(parts[2]), tonumber(parts[3]), tonumber
